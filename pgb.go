@@ -143,32 +143,16 @@ func pia(ctx *UpdateContext) string {
 	return b.String()
 }
 
-// getOmen determines the omen ("吉", "凶", or empty string for "尚可") based on
-// a random value. The probabilities are distributed as follows:
+// divinations lists every divination result with its weight out of 16384.
+//
+// The weights unroll the original two-step draw into a single draw. Originally,
+// the omen was drawn out of 16:
 //   - 凶 (bad): 0-6 (7/16 chance = 43.75%)
 //   - "" (neutral/尚可): 7-8 (2/16 chance = 12.5%)
 //   - 吉 (good): 9-15 (7/16 chance = 43.75%)
 //
-// Parameters:
-//   - r: A random uint64 value used to determine the omen.
-//
-// Returns:
-//   - A string containing the omen ("吉", "凶", or empty string).
-func getOmen(r uint64) string {
-	o := r % 16
-	switch {
-	case 9 <= o:
-		return "吉"
-	case o < 7:
-		return "凶"
-	default:
-		return ""
-	}
-}
-
-// getMultiplier determines the multiplier string based on a random value.
-// The multiplier represents the intensity of the divination result following
-// a hierarchy from extremely small to extremely large:
+// Then, for 吉 and 凶 only, the multiplier was drawn out of 1024, following the
+// binomial coefficients C(10, k) for k = 0 to 10:
 //   - 极小 (extremely small): 0-0 (1/1024 chance)
 //   - 超小 (super small): 1-10 (10/1024 chance)
 //   - 特小 (ultra small): 11-55 (45/1024 chance)
@@ -181,44 +165,69 @@ func getOmen(r uint64) string {
 //   - 超大 (super large): 1013-1022 (10/1024 chance)
 //   - 极大 (extremely large): 1023+ (1/1024 chance)
 //
+// The joint probability of each result, out of 16 * 1024 = 16384, is thus:
+//   - 尚可: 2/16 = 2048/16384 (12.5%)
+//   - each multiplier of 吉 or 凶: 7/16 * C(10, k)/1024 = 7 * C(10, k)/16384,
+//     that is 7, 70, 315, 840, 1470, 1764, 1470, 840, 315, 70, and 7 from 极小
+//     to 极大.
+var divinations = []struct {
+	weight uint64
+	result string
+}{
+	{7, "极小凶"},
+	{70, "超小凶"},
+	{315, "特小凶"},
+	{840, "甚小凶"},
+	{1470, "小凶"},
+	{1764, "凶"},
+	{1470, "大凶"},
+	{840, "甚大凶"},
+	{315, "特大凶"},
+	{70, "超大凶"},
+	{7, "极大凶"},
+	{2048, "尚可"},
+	{7, "极小吉"},
+	{70, "超小吉"},
+	{315, "特小吉"},
+	{840, "甚小吉"},
+	{1470, "小吉"},
+	{1764, "吉"},
+	{1470, "大吉"},
+	{840, "甚大吉"},
+	{315, "特大吉"},
+	{70, "超大吉"},
+	{7, "极大吉"},
+}
+
+// divinationTotal is the sum of the weights of all divination results.
+const divinationTotal = 16384
+
+// getDivination determines the divination result based on a random value. Each
+// result covers a run of consecutive values, modulo divinationTotal, as long as
+// its weight. Since divinationTotal divides 2^64, every result keeps its exact
+// probability.
+//
 // Parameters:
-//   - r: A random uint64 value used to determine the multiplier.
+//   - r: A random uint64 value used to determine the result.
 //
 // Returns:
-//   - A string containing the multiplier ("极小", "超小", etc., or empty string).
-func getMultiplier(r uint64) string {
-	m := r % 1024
-	switch {
-	case m < 1:
-		return "极小"
-	case 1 <= m && m < 11:
-		return "超小"
-	case 11 <= m && m < 56:
-		return "特小"
-	case 56 <= m && m < 176:
-		return "甚小"
-	case 176 <= m && m < 386:
-		return "小"
-	case 386 <= m && m < 638:
-		return ""
-	case 638 <= m && m < 848:
-		return "大"
-	case 848 <= m && m < 968:
-		return "甚大"
-	case 968 <= m && m < 1013:
-		return "特大"
-	case 1013 <= m && m < 1023:
-		return "超大"
-	default: // m >= 1023
-		return "极大"
+//   - A string containing the result ("尚可", "大吉", "极小凶", etc.).
+func getDivination(r uint64) string {
+	d := r % divinationTotal
+	for _, v := range divinations {
+		if d < v.weight {
+			return v.result
+		}
+		d -= v.weight
 	}
+	panic("divination weights do not sum to divinationTotal")
 }
 
 // divine generates a divination result based on the provided UpdateContext. It
 // constructs a string that includes the query and the result of the divination.
-// The result is determined by generating random numbers and mapping them to
-// specific outcomes. The outcomes are categorized as "吉" (good) or "凶" (bad)
-// with varying degrees of intensity.
+// The result is determined by generating a random number and mapping it to
+// one of the outcomes in divinations: "尚可" (neutral), or "吉" (good) or "凶"
+// (bad) with varying degrees of intensity.
 //
 // Parameters:
 //   - ctx: A pointer to an UpdateContext which contains the query and a random
@@ -229,16 +238,10 @@ func getMultiplier(r uint64) string {
 func divine(ctx *UpdateContext) string {
 	var b builder
 
-	b.WriteStrings("所求事项: ", *ctx.Query, "\n结果: ")
-
-	omen := getOmen(ctx.Rand.Uint64())
-
-	if omen == "" {
-		b.WriteString("尚可")
-	} else {
-		mult := getMultiplier(ctx.Rand.Uint64())
-		b.WriteStrings(mult, omen)
-	}
+	b.WriteStrings(
+		"所求事项: ", *ctx.Query,
+		"\n结果: ", getDivination(ctx.Rand.Uint64()),
+	)
 
 	return b.String()
 }

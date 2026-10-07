@@ -212,134 +212,61 @@ func TestGetPiaPrefix(t *testing.T) {
 	}
 }
 
-func TestGetOmen(t *testing.T) {
-	tests := []struct {
-		name      string
-		randValue uint64
-		expected  string
-	}{
-		{
-			name:      "bad (value 0)",
-			randValue: 0,
-			expected:  "凶",
-		},
-		{
-			name:      "bad (value 6)",
-			randValue: 6,
-			expected:  "凶",
-		},
-		{
-			name:      "neutral (value 7)",
-			randValue: 7,
-			expected:  "",
-		},
-		{
-			name:      "neutral (value 8)",
-			randValue: 8,
-			expected:  "",
-		},
-		{
-			name:      "good (value 9)",
-			randValue: 9,
-			expected:  "吉",
-		},
-		{
-			name:      "good (value 15)",
-			randValue: 15,
-			expected:  "吉",
-		},
-		{
-			name:      "wraps around to bad (value 16)",
-			randValue: 16,
-			expected:  "凶",
-		},
+func TestDivinations(t *testing.T) {
+	// The original odds: the omen out of 16, then for 吉 and 凶 the multiplier
+	// out of 1024, following the binomial coefficients C(10, k).
+	omens := map[string]uint64{"凶": 7, "吉": 7}
+	multipliers := []string{"极小", "超小", "特小", "甚小", "小", "", "大", "甚大", "特大", "超大", "极大"}
+
+	expected := map[string]uint64{"尚可": 2 * 1024}
+	for omen, omenWeight := range omens {
+		c := uint64(1)
+		for k, mult := range multipliers {
+			expected[mult+omen] = omenWeight * c
+			c = c * uint64(10-k) / uint64(k+1)
+		}
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := getOmen(tt.randValue)
-			assert.Equal(t, tt.expected, result)
-		})
+	weights := map[string]uint64{}
+	var total uint64
+	for _, v := range divinations {
+		weights[v.result] = v.weight
+		total += v.weight
 	}
+
+	assert.Equal(t, expected, weights)
+	assert.Equal(t, uint64(divinationTotal), total)
 }
 
-func TestGetMultiplier(t *testing.T) {
+func TestGetDivination(t *testing.T) {
+	counts := map[string]uint64{}
+	for r := uint64(0); r < divinationTotal; r++ {
+		counts[getDivination(r)]++
+	}
+	for _, v := range divinations {
+		assert.Equal(t, v.weight, counts[v.result], v.result)
+	}
+
 	tests := []struct {
 		name      string
 		randValue uint64
 		expected  string
 	}{
-		{
-			name:      "extremely small (value 0)",
-			randValue: 0,
-			expected:  "极小",
-		},
-		{
-			name:      "super small (value 1)",
-			randValue: 1,
-			expected:  "超小",
-		},
-		{
-			name:      "super small (value 10)",
-			randValue: 10,
-			expected:  "超小",
-		},
-		{
-			name:      "ultra small (value 11)",
-			randValue: 11,
-			expected:  "特小",
-		},
-		{
-			name:      "very small (value 56)",
-			randValue: 56,
-			expected:  "甚小",
-		},
-		{
-			name:      "small (value 176)",
-			randValue: 176,
-			expected:  "小",
-		},
-		{
-			name:      "neutral (value 386)",
-			randValue: 386,
-			expected:  "",
-		},
-		{
-			name:      "large (value 638)",
-			randValue: 638,
-			expected:  "大",
-		},
-		{
-			name:      "very large (value 848)",
-			randValue: 848,
-			expected:  "甚大",
-		},
-		{
-			name:      "ultra large (value 968)",
-			randValue: 968,
-			expected:  "特大",
-		},
-		{
-			name:      "super large (value 1013)",
-			randValue: 1013,
-			expected:  "超大",
-		},
-		{
-			name:      "extremely large (value 1023)",
-			randValue: 1023,
-			expected:  "极大",
-		},
-		{
-			name:      "wraps around to extremely small (value 1024)",
-			randValue: 1024,
-			expected:  "极小",
-		},
+		{name: "first bad (value 0)", randValue: 0, expected: "极小凶"},
+		{name: "last 极小凶 (value 6)", randValue: 6, expected: "极小凶"},
+		{name: "first 超小凶 (value 7)", randValue: 7, expected: "超小凶"},
+		{name: "last bad (value 7167)", randValue: 7167, expected: "极大凶"},
+		{name: "first neutral (value 7168)", randValue: 7168, expected: "尚可"},
+		{name: "last neutral (value 9215)", randValue: 9215, expected: "尚可"},
+		{name: "first good (value 9216)", randValue: 9216, expected: "极小吉"},
+		{name: "last good (value 16383)", randValue: 16383, expected: "极大吉"},
+		{name: "wraps around to bad (value 16384)", randValue: 16384, expected: "极小凶"},
+		{name: "max uint64", randValue: ^uint64(0), expected: "极大吉"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := getMultiplier(tt.randValue)
-			assert.Equal(t, tt.expected, result)
+			assert.Equal(t, tt.expected, getDivination(tt.randValue))
 		})
 	}
 }
