@@ -22,7 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"log"
-	"math/rand"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -85,24 +85,24 @@ func (b *builder) WriteStrings(strs ...string) {
 	}
 }
 
-// newRand creates a new instance of rand.Rand seeded with the XOR combination
-// of the provided seeds. It takes a slice of uint64 seeds, combines them using
-// the XOR operation, and returns a pointer to a new rand.Rand object seeded
-// with the resulting value.
+// newRand creates a new instance of rand.Rand backed by a PCG generator, which
+// is cheap to seed and only holds 128 bits of state. PCG takes two 64-bit
+// seeds, so the provided seeds are folded into two by XOR-ing the seeds at even
+// indices into the first and the seeds at odd indices into the second.
 //
 // Parameters:
 //   - seeds: A slice of uint64 values used to seed the random number generator.
 //
 // Returns:
-//   - A pointer to a new rand.Rand object seeded with the combined seed value.
+//   - A pointer to a new rand.Rand object seeded with the folded seed values.
 func newRand(seeds []uint64) *rand.Rand {
-	var s uint64
+	var s [2]uint64
 
-	for _, v := range seeds {
-		s ^= v
+	for i, v := range seeds {
+		s[i%2] ^= v
 	}
 
-	return rand.New(rand.NewSource(int64(s)))
+	return rand.New(rand.NewPCG(s[0], s[1]))
 }
 
 // getPiaPrefix returns the pia prefix based on a random value. There is a 1 in 8

@@ -3,7 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"math/rand"
+	"math/rand/v2"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -88,6 +88,15 @@ func TestNewRandDeterminism(t *testing.T) {
 	r1 := newRand([]uint64{12345, 67890})
 	r2 := newRand([]uint64{12345, 67890})
 	assert.Equal(t, r1.Uint64(), r2.Uint64(), "newRand should be deterministic for same seeds")
+}
+
+func TestNewRandFoldsSeeds(t *testing.T) {
+	seeds := []uint64{1, 2, 3, 4}
+	r := newRand(seeds)
+	expected := rand.New(rand.NewPCG(1^3, 2^4))
+	for i := 0; i < 4; i++ {
+		assert.Equal(t, expected.Uint64(), r.Uint64(), "draw %d", i)
+	}
 }
 
 func TestPiaFormat(t *testing.T) {
