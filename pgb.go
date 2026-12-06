@@ -308,24 +308,6 @@ func main() {
 	}
 }
 
-// getLocaleTitles returns the localized titles for the divine and pia results
-// based on the locale string.
-//
-// Parameters:
-//   - locale: the user's language code (e.g., "zh", "en").
-//
-// Returns:
-//   - divineTitle: the localized title for the divination result.
-//   - piaTitle: the localized title for the pia result.
-func getLocaleTitles(locale string) (string, string) {
-	switch locale {
-	case "zh":
-		return "求签", "Pia"
-	default:
-		return "Divination", "Pia"
-	}
-}
-
 // getUserID extracts the user ID as uint64 from a models.User pointer. Returns
 // 0 if the user is nil.
 //
@@ -402,12 +384,11 @@ func buildInlineQueryResults(user *models.User, queryText string, now time.Time)
 	userID := getUserID(user)
 
 	rctx := buildUpdateContext(userID, queryText, locale, now)
-	divineTitle, piaTitle := getLocaleTitles(locale)
 
 	results := []models.InlineQueryResult{
 		&models.InlineQueryResultArticle{
 			ID:    "divine",
-			Title: divineTitle,
+			Title: getDivineTitle(locale),
 			InputMessageContent: &models.InputTextMessageContent{
 				MessageText: divine(rctx),
 			},

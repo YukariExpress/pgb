@@ -137,16 +137,35 @@ func TestBuildInlineQueryResults(t *testing.T) {
 	}
 }
 
-func TestGetLocaleTitles(t *testing.T) {
-	d, p := getLocaleTitles("zh")
-	assert.Equal(t, "求签", d)
-	assert.Equal(t, "Pia", p)
-	d, p = getLocaleTitles("en")
-	assert.Equal(t, "Divination", d)
-	assert.Equal(t, "Pia", p)
-	d, p = getLocaleTitles("")
-	assert.Equal(t, "Divination", d)
-	assert.Equal(t, "Pia", p)
+func TestGetDivineTitle(t *testing.T) {
+	// Titles from pgb.js's getDivineTitle for the same tags.
+	tests := []struct {
+		locale   string
+		expected string
+	}{
+		{"zh", "求签"},
+		{"zh-hans", "求签"},
+		{"zh-hant", "求籤"},
+		{"zh-Hant-TW", "求籤"},
+		{"sr-latn", "Proricanje"},
+		{"sr-cyrl", "Прорицање"},
+		{"ja", "おみくじ"},
+		{"ZH", "求签"},
+		{"en-US", "Divination"},
+		{"xx", "Divination"},
+		{"", "Divination"},
+		{"pt-br", "Adivinhação"},
+		{"nb", "Spådom"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.locale, func(t *testing.T) {
+			assert.Equal(t, tt.expected, getDivineTitle(tt.locale))
+		})
+	}
+
+	_, ok := divineTitles[defaultLocale]
+	assert.True(t, ok, "divineTitles must contain defaultLocale")
 }
 
 func TestBuildUpdateContext(t *testing.T) {
@@ -277,17 +296,18 @@ func TestMatchesPgbJS(t *testing.T) {
 		query  string
 		locale string
 		now    int64
+		title  string
 		divine string
 		pia    string
 	}{
-		{42, "问题", "zh", 1796428800000, "所求事项: 问题\n结果: 凶", "Pia!<(=ｏ ‵-′)ノ☆ 问题"},
-		{42, "hello", "en", 1796428800000, "所求事项: hello\n结果: 小凶", "Pia!<(=ｏ ‵-′)ノ☆ hello"},
-		{42, "", "zh", 1796428800000, "所求事项: \n结果: 小凶", "Pia!▼(ｏ ‵-′)ノ★ "},
-		{42, "问题", "zh", 1796430599999, "所求事项: 问题\n结果: 凶", "Pia!<(=ｏ ‵-′)ノ☆ 问题"},
-		{42, "问题", "zh", 1796430600000, "所求事项: 问题\n结果: 小凶", "Pia!<(=ｏ ‵-′)ノ☆ 问题"},
-		{123456789, "明天会下雨吗", "zh-hans", 1796428800000, "所求事项: 明天会下雨吗\n结果: 特大凶", "Pia!▼(ｏ ‵-′)ノ★ 明天会下雨吗"},
-		{7, "🐱", "ja", 1700000000000, "所求事项: 🐱\n结果: 吉", "Pia!▼(ｏ ‵-′)ノ★ 🐱"},
-		{9007199254740991, "x", "ZH-HANT", 1796428800000, "所求事项: x\n结果: 甚小吉", "Pia!▼(ｏ ‵-′)ノ★ x"},
+		{42, "问题", "zh", 1796428800000, "求签", "所求事项: 问题\n结果: 凶", "Pia!<(=ｏ ‵-′)ノ☆ 问题"},
+		{42, "hello", "en", 1796428800000, "Divination", "所求事项: hello\n结果: 小凶", "Pia!<(=ｏ ‵-′)ノ☆ hello"},
+		{42, "", "zh", 1796428800000, "求签", "所求事项: \n结果: 小凶", "Pia!▼(ｏ ‵-′)ノ★ "},
+		{42, "问题", "zh", 1796430599999, "求签", "所求事项: 问题\n结果: 凶", "Pia!<(=ｏ ‵-′)ノ☆ 问题"},
+		{42, "问题", "zh", 1796430600000, "求签", "所求事项: 问题\n结果: 小凶", "Pia!<(=ｏ ‵-′)ノ☆ 问题"},
+		{123456789, "明天会下雨吗", "zh-hans", 1796428800000, "求签", "所求事项: 明天会下雨吗\n结果: 特大凶", "Pia!▼(ｏ ‵-′)ノ★ 明天会下雨吗"},
+		{7, "🐱", "ja", 1700000000000, "おみくじ", "所求事项: 🐱\n结果: 吉", "Pia!▼(ｏ ‵-′)ノ★ 🐱"},
+		{9007199254740991, "x", "ZH-HANT", 1796428800000, "求籤", "所求事项: x\n结果: 甚小吉", "Pia!▼(ｏ ‵-′)ノ★ x"},
 	}
 
 	for _, tt := range tests {
@@ -297,6 +317,8 @@ func TestMatchesPgbJS(t *testing.T) {
 			require.Len(t, results, 2)
 			divine := results[0].(*models.InlineQueryResultArticle)
 			pia := results[1].(*models.InlineQueryResultArticle)
+			assert.Equal(t, tt.title, divine.Title)
+			assert.Equal(t, piaTitle, pia.Title)
 			assert.Equal(t, tt.divine, divine.InputMessageContent.(*models.InputTextMessageContent).MessageText)
 			assert.Equal(t, tt.pia, pia.InputMessageContent.(*models.InputTextMessageContent).MessageText)
 		})
