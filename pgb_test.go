@@ -1,12 +1,20 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"math/rand"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestWriteStrings(t *testing.T) {
@@ -334,4 +342,49 @@ func TestGetMultiplier(t *testing.T) {
 			assert.Equal(t, tt.expected, result)
 		})
 	}
+}
+
+func TestHandlerWebhookReply(t *testing.T) {
+	b, err := bot.New(
+		"123:abc",
+		bot.WithSkipGetMe(),
+		bot.WithDefaultHandler(handler),
+	)
+	require.NoError(t, err)
+
+	update, err := json.Marshal(&models.Update{
+		ID: 1,
+		InlineQuery: &models.InlineQuery{
+			ID:    "42",
+			From:  &models.User{ID: 42, LanguageCode: "zh"},
+			Query: "问题",
+		},
+	})
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(update))
+	w := httptest.NewRecorder()
+	b.WebhookReplyHandler()(w, req)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	mediaType, params, err := mime.ParseMediaType(w.Header().Get("Content-Type"))
+	require.NoError(t, err)
+	assert.Equal(t, "multipart/form-data", mediaType)
+
+	form, err := multipart.NewReader(w.Body, params["boundary"]).ReadForm(1 << 20)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"answerInlineQuery"}, form.Value["method"])
+	assert.Equal(t, []string{"42"}, form.Value["inline_query_id"])
+
+	var results []struct {
+		Type  string `json:"type"`
+		ID    string `json:"id"`
+		Title string `json:"title"`
+	}
+	require.Len(t, form.Value["results"], 1)
+	require.NoError(t, json.Unmarshal([]byte(form.Value["results"][0]), &results))
+	assert.Equal(t, []string{"article", "article"}, []string{results[0].Type, results[1].Type})
+	assert.Equal(t, []string{"divine", "pia"}, []string{results[0].ID, results[1].ID})
+	assert.Equal(t, []string{"求签", "Pia"}, []string{results[0].Title, results[1].Title})
 }

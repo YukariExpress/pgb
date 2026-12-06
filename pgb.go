@@ -265,11 +265,9 @@ func main() {
 	if b, err := bot.New(conf.Token, opts...); nil != err {
 		panic(err)
 	} else {
-		go b.StartWebhook(ctx)
-
 		http.ListenAndServe(
 			net.JoinHostPort(conf.Host, conf.Port),
-			b.WebhookHandler(),
+			b.WebhookReplyHandler(),
 		)
 	}
 }
@@ -387,7 +385,7 @@ func buildInlineQueryResults(user *models.User, queryText string) []models.Inlin
 // handler processes an incoming inline query from a bot and generates a
 // response.  It uses the query details and current time to create a unique
 // context for the query, then generates a set of inline query results based on
-// this context and sends them back.
+// this context and returns them in the webhook response.
 //
 // Parameters:
 //   - ctx: The context for the request, used for cancellation and deadlines.
@@ -402,8 +400,8 @@ func buildInlineQueryResults(user *models.User, queryText string) []models.Inlin
 //  3. Uses the hash to seed a random number generator.
 //  4. Creates an UpdateContext with the random number generator and query text.
 //  5. Generates a set of inline query results using the UpdateContext.
-//  6. Sends the generated results back to the bot as a response to the inline
-//     query.
+//  6. Answers the inline query with the generated results in the webhook
+//     response, instead of making a request to the Bot API.
 func handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 	if update.InlineQuery == nil {
 		return
@@ -411,11 +409,14 @@ func handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 	user := update.InlineQuery.From
 	queryText := update.InlineQuery.Query
 	results := buildInlineQueryResults(user, queryText)
-	b.AnswerInlineQuery(
+	if err := b.WebhookReply(
 		ctx,
+		"answerInlineQuery",
 		&bot.AnswerInlineQueryParams{
 			InlineQueryID: update.InlineQuery.ID,
 			Results:       results,
 		},
-	)
+	); err != nil {
+		log.Print(err)
+	}
 }
