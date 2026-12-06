@@ -325,14 +325,32 @@ func TestMatchesPgbJS(t *testing.T) {
 	}
 }
 
-func TestHandlerWebhookReply(t *testing.T) {
+const testSecretToken = "s3cret"
+
+// newTestWebhook returns the webhook handler of a bot that skips getMe.
+func newTestWebhook(t *testing.T, secretToken string) http.Handler {
 	b, err := bot.New(
 		"123:abc",
 		bot.WithSkipGetMe(),
 		bot.WithDefaultHandler(handler),
 	)
 	require.NoError(t, err)
+	return webhook(b, secretToken)
+}
 
+// newTestRequest returns a webhook request with body, carrying secret in the
+// secret token header unless it is nil.
+func newTestRequest(path string, body []byte, secret *string) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if secret != nil {
+		req.Header.Set("X-Telegram-Bot-Api-Secret-Token", *secret)
+	}
+	return req
+}
+
+// testInlineQueryUpdate returns an update with an inline query.
+func testInlineQueryUpdate(t *testing.T) []byte {
 	update, err := json.Marshal(&models.Update{
 		ID: 1,
 		InlineQuery: &models.InlineQuery{
@@ -342,30 +360,97 @@ func TestHandlerWebhookReply(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+	return update
+}
 
-	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(update))
+func TestWebhookReply(t *testing.T) {
+	for _, path := range []string{"/", "/any/path"} {
+		t.Run(path, func(t *testing.T) {
+			secret := testSecretToken
+			req := newTestRequest(path, testInlineQueryUpdate(t), &secret)
+			w := httptest.NewRecorder()
+			newTestWebhook(t, testSecretToken).ServeHTTP(w, req)
+
+			assert.Equal(t, http.StatusOK, w.Code)
+
+			mediaType, params, err := mime.ParseMediaType(w.Header().Get("Content-Type"))
+			require.NoError(t, err)
+			assert.Equal(t, "multipart/form-data", mediaType)
+
+			form, err := multipart.NewReader(w.Body, params["boundary"]).ReadForm(1 << 20)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"answerInlineQuery"}, form.Value["method"])
+			assert.Equal(t, []string{"42"}, form.Value["inline_query_id"])
+
+			var results []struct {
+				Type  string `json:"type"`
+				ID    string `json:"id"`
+				Title string `json:"title"`
+			}
+			require.Len(t, form.Value["results"], 1)
+			require.NoError(t, json.Unmarshal([]byte(form.Value["results"][0]), &results))
+			assert.Equal(t, []string{"article", "article"}, []string{results[0].Type, results[1].Type})
+			assert.Equal(t, []string{"divine", "pia"}, []string{results[0].ID, results[1].ID})
+			assert.Equal(t, []string{"求签", "Pia"}, []string{results[0].Title, results[1].Title})
+		})
+	}
+}
+
+func TestWebhookIgnoresOtherUpdates(t *testing.T) {
+	secret := testSecretToken
+	req := newTestRequest("/", []byte(`{"update_id":2,"message":{}}`), &secret)
 	w := httptest.NewRecorder()
-	b.WebhookReplyHandler()(w, req)
+	newTestWebhook(t, testSecretToken).ServeHTTP(w, req)
 
 	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Empty(t, w.Body.String())
+}
 
-	mediaType, params, err := mime.ParseMediaType(w.Header().Get("Content-Type"))
-	require.NoError(t, err)
-	assert.Equal(t, "multipart/form-data", mediaType)
+func TestWebhookRejectsNonPost(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	w := httptest.NewRecorder()
+	newTestWebhook(t, testSecretToken).ServeHTTP(w, req)
 
-	form, err := multipart.NewReader(w.Body, params["boundary"]).ReadForm(1 << 20)
-	require.NoError(t, err)
-	assert.Equal(t, []string{"answerInlineQuery"}, form.Value["method"])
-	assert.Equal(t, []string{"42"}, form.Value["inline_query_id"])
+	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
+	assert.Equal(t, http.MethodPost, w.Header().Get("Allow"))
+}
 
-	var results []struct {
-		Type  string `json:"type"`
-		ID    string `json:"id"`
-		Title string `json:"title"`
+func TestWebhookRejectsMalformedBody(t *testing.T) {
+	secret := testSecretToken
+	req := newTestRequest("/", []byte("{"), &secret)
+	w := httptest.NewRecorder()
+	newTestWebhook(t, testSecretToken).ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestWebhookRejectsSecretToken(t *testing.T) {
+	wrong, empty := "wrong", ""
+	tests := []struct {
+		name   string
+		secret *string
+	}{
+		{name: "missing", secret: nil},
+		{name: "wrong", secret: &wrong},
+		{name: "empty", secret: &empty},
 	}
-	require.Len(t, form.Value["results"], 1)
-	require.NoError(t, json.Unmarshal([]byte(form.Value["results"][0]), &results))
-	assert.Equal(t, []string{"article", "article"}, []string{results[0].Type, results[1].Type})
-	assert.Equal(t, []string{"divine", "pia"}, []string{results[0].ID, results[1].ID})
-	assert.Equal(t, []string{"求签", "Pia"}, []string{results[0].Title, results[1].Title})
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := newTestRequest("/", testInlineQueryUpdate(t), tt.secret)
+			w := httptest.NewRecorder()
+			newTestWebhook(t, testSecretToken).ServeHTTP(w, req)
+
+			assert.Equal(t, http.StatusUnauthorized, w.Code)
+		})
+	}
+}
+
+func TestWebhookRejectsWithoutSecretToken(t *testing.T) {
+	empty := ""
+	req := newTestRequest("/", testInlineQueryUpdate(t), &empty)
+	w := httptest.NewRecorder()
+	newTestWebhook(t, "").ServeHTTP(w, req)
+
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
 }

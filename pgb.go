@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/binary"
 	"fmt"
 	"log"
@@ -43,12 +44,16 @@ import (
 //     the "PORT" environment variable and defaults to "8080".
 //   - Token: A required authentication token for the application. It is set via
 //     the "TOKEN" environment variable.
+//   - SecretToken: The required secret token the webhook was registered with.
+//     It is set via the "SECRET_TOKEN" environment variable.
 type Config struct {
 	Debug   bool          `env:"DEBUG, default=false"`
 	Host    string        `env:"HOST, default=0.0.0.0"`
 	Port    string        `env:"PORT, default=8080"`
 	Timeout time.Duration `env:"TIMEOUT, default=5s"`
 	Token   string        `env:"TOKEN, required"`
+
+	SecretToken string `env:"SECRET_TOKEN, required"`
 }
 
 // UpdateContext holds the context for an update operation. It includes a random
@@ -303,9 +308,51 @@ func main() {
 	} else {
 		http.ListenAndServe(
 			net.JoinHostPort(conf.Host, conf.Port),
-			b.WebhookReplyHandler(),
+			webhook(b, conf.SecretToken),
 		)
 	}
+}
+
+// hasSecretToken reports whether a request carries the webhook secret token in
+// the X-Telegram-Bot-Api-Secret-Token header. An empty secret token never
+// matches.
+//
+// Parameters:
+//   - req: the incoming webhook request.
+//   - secretToken: the secret token the webhook was registered with.
+//
+// Returns:
+//   - true if the request carries the secret token.
+func hasSecretToken(req *http.Request, secretToken string) bool {
+	got := req.Header.Get("X-Telegram-Bot-Api-Secret-Token")
+	return secretToken != "" &&
+		subtle.ConstantTimeCompare([]byte(got), []byte(secretToken)) == 1
+}
+
+// webhook wraps the webhook reply handler of a bot as pgb.js answers requests:
+// anything but POST gets 405 Method Not Allowed, and a request without the
+// secret token gets 401 Unauthorized.
+//
+// Parameters:
+//   - b: the bot whose webhook reply handler answers the update.
+//   - secretToken: the secret token the webhook was registered with.
+//
+// Returns:
+//   - the HTTP handler for the webhook.
+func webhook(b *bot.Bot, secretToken string) http.Handler {
+	reply := b.WebhookReplyHandler()
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !hasSecretToken(req, secretToken) {
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		reply(w, req)
+	})
 }
 
 // getUserID extracts the user ID as uint64 from a models.User pointer. Returns

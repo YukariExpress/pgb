@@ -23,6 +23,8 @@ This program expects the following environment variables:
 	- HOST: The hostname or IP address where pgb binds to (default: "0.0.0.0").
 	- PORT: The port on which pgb listens (default: "8080").
 	- TOKEN: The Telegram bot authentication token (required).
+	- SECRET_TOKEN: The secret token the webhook was registered with (required).
+	  Requests without it are rejected.
 
 Example usage:
 
@@ -31,6 +33,7 @@ set:
 	export HOST=127.0.0.1
 	export PORT=8080
 	export TOKEN=0123456789:abcdefghijklmnopqrstuvwxyz
+	export SECRET_TOKEN=a-random-secret
 
 Then run the application:
 	go run pgb.go
