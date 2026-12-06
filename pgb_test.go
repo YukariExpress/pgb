@@ -3,13 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"math/rand/v2"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -53,55 +53,50 @@ func TestWriteStrings(t *testing.T) {
 		})
 	}
 }
-func TestNewRand(t *testing.T) {
+func TestXoroshiro128plus(t *testing.T) {
+	// Outputs of pure-rand's xoroshiro128plusFromState for the same state.
 	tests := []struct {
-		name  string
-		seeds []uint64
+		name     string
+		state    [4]uint32
+		expected []int32
 	}{
 		{
-			name:  "single seed",
-			seeds: []uint64{12345},
+			name:     "small state",
+			state:    [4]uint32{1, 2, 3, 4},
+			expected: []int32{6, 33947718, 612440710, -666478458, -1502767918, 1374267293},
 		},
 		{
-			name:  "multiple seeds",
-			seeds: []uint64{12345, 67890, 54321},
-		},
-		{
-			name:  "no seeds",
-			seeds: []uint64{},
-		},
-		{
-			name:  "all zero seeds",
-			seeds: []uint64{0, 0, 0},
+			name:     "extreme state",
+			state:    [4]uint32{0xffffffff, 0x80000000, 0x7fffffff, 0x12345678},
+			expected: []int32{-1842063752, -994858599, 195349919, 364935918, -1426472104, 2127890306},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := newRand(tt.seeds)
-			assert.NotNil(t, r)
-			assert.IsType(t, &rand.Rand{}, r)
+			r := newXoroshiro128plus(tt.state)
+			for i, v := range tt.expected {
+				assert.Equal(t, v, r.next(), "draw %d", i)
+			}
 		})
 	}
 }
-func TestNewRandDeterminism(t *testing.T) {
-	r1 := newRand([]uint64{12345, 67890})
-	r2 := newRand([]uint64{12345, 67890})
-	assert.Equal(t, r1.Uint64(), r2.Uint64(), "newRand should be deterministic for same seeds")
-}
 
-func TestNewRandFoldsSeeds(t *testing.T) {
-	seeds := []uint64{1, 2, 3, 4}
-	r := newRand(seeds)
-	expected := rand.New(rand.NewPCG(1^3, 2^4))
-	for i := 0; i < 4; i++ {
-		assert.Equal(t, expected.Uint64(), r.Uint64(), "draw %d", i)
-	}
+func TestUniformInt(t *testing.T) {
+	// Outputs of pure-rand's uniformInt for the same draws.
+	r := newXoroshiro128plus([4]uint32{1, 2, 3, 4})
+	assert.Equal(t, 6, uniformInt(r, 0, 7))
+	assert.Equal(t, 70, uniformInt(r, 0, divinationTotal-1))
+	assert.Equal(t, 0, uniformInt(r, 0, 2))
+	assert.Equal(t, 7, uniformInt(r, 5, 10))
+	assert.Equal(t, 715730, uniformInt(r, 0, 999999))
+
+	assert.Panics(t, func() { uniformInt(r, 1, 0) })
+	assert.Panics(t, func() { uniformInt(r, 0, 1<<32) })
 }
 
 func TestPiaFormat(t *testing.T) {
-	seed := []uint64{1}
-	r := newRand(seed)
+	r := newXoroshiro128plus([4]uint32{1, 2, 3, 4})
 	query := "hello"
 	ctx := &UpdateContext{
 		Rand:  r,
@@ -113,8 +108,7 @@ func TestPiaFormat(t *testing.T) {
 }
 
 func TestDivineOutput(t *testing.T) {
-	seed := []uint64{2}
-	r := newRand(seed)
+	r := newXoroshiro128plus([4]uint32{5, 6, 7, 8})
 	query := "question"
 	ctx := &UpdateContext{
 		Rand:  r,
@@ -134,7 +128,7 @@ func TestBuildInlineQueryResults(t *testing.T) {
 		Username:     "",
 		LanguageCode: "zh",
 	}
-	results := buildInlineQueryResults(user, "问题")
+	results := buildInlineQueryResults(user, "问题", time.Now())
 	assert.Equal(t, 2, len(results), "Should return 2 results")
 	if article, ok := results[0].(*models.InlineQueryResultArticle); ok {
 		assert.True(t, article.Title == "求签" || article.Title == "Divination", "First result title should be '求签' or 'Divination'")
@@ -159,15 +153,16 @@ func TestBuildUpdateContext(t *testing.T) {
 	userID := uint64(12345)
 	query := "test-query"
 	locale := "zh"
-	rctx1 := buildUpdateContext(userID, query, locale)
-	rctx2 := buildUpdateContext(userID, query, locale)
+	now := time.Now()
+	rctx1 := buildUpdateContext(userID, query, locale, now)
+	rctx2 := buildUpdateContext(userID, query, locale, now)
 	assert.NotNil(t, rctx1)
 	assert.NotNil(t, rctx2)
 	assert.Equal(t, *rctx1.Query, query)
 	assert.Equal(t, *rctx1.Locale, locale)
 	// Deterministic: first random value should be the same
-	v1 := rctx1.Rand.Uint64()
-	v2 := rctx2.Rand.Uint64()
+	v1 := rctx1.Rand.next()
+	v2 := rctx2.Rand.next()
 	assert.Equal(t, v1, v2, "Random context should be deterministic for same input")
 }
 
@@ -188,17 +183,12 @@ func TestGetUserLocale(t *testing.T) {
 func TestGetPiaPrefix(t *testing.T) {
 	tests := []struct {
 		name      string
-		randValue uint64
+		randValue int
 		expected  string
 	}{
 		{
 			name:      "dog prefix (case 0)",
 			randValue: 0,
-			expected:  "Pia!▼(ｏ ‵-′)ノ★ ",
-		},
-		{
-			name:      "dog prefix (case 8)",
-			randValue: 8,
 			expected:  "Pia!▼(ｏ ‵-′)ノ★ ",
 		},
 		{
@@ -224,32 +214,32 @@ func TestGetPiaPrefix(t *testing.T) {
 func TestDivinations(t *testing.T) {
 	// The original odds: the omen out of 16, then for 吉 and 凶 the multiplier
 	// out of 1024, following the binomial coefficients C(10, k).
-	omens := map[string]uint64{"凶": 7, "吉": 7}
+	omens := map[string]int{"凶": 7, "吉": 7}
 	multipliers := []string{"极小", "超小", "特小", "甚小", "小", "", "大", "甚大", "特大", "超大", "极大"}
 
-	expected := map[string]uint64{"尚可": 2 * 1024}
+	expected := map[string]int{"尚可": 2 * 1024}
 	for omen, omenWeight := range omens {
-		c := uint64(1)
+		c := 1
 		for k, mult := range multipliers {
 			expected[mult+omen] = omenWeight * c
-			c = c * uint64(10-k) / uint64(k+1)
+			c = c * (10 - k) / (k + 1)
 		}
 	}
 
-	weights := map[string]uint64{}
-	var total uint64
+	weights := map[string]int{}
+	var total int
 	for _, v := range divinations {
 		weights[v.result] = v.weight
 		total += v.weight
 	}
 
 	assert.Equal(t, expected, weights)
-	assert.Equal(t, uint64(divinationTotal), total)
+	assert.Equal(t, divinationTotal, total)
 }
 
 func TestGetDivination(t *testing.T) {
-	counts := map[string]uint64{}
-	for r := uint64(0); r < divinationTotal; r++ {
+	counts := map[string]int{}
+	for r := 0; r < divinationTotal; r++ {
 		counts[getDivination(r)]++
 	}
 	for _, v := range divinations {
@@ -258,7 +248,7 @@ func TestGetDivination(t *testing.T) {
 
 	tests := []struct {
 		name      string
-		randValue uint64
+		randValue int
 		expected  string
 	}{
 		{name: "first bad (value 0)", randValue: 0, expected: "极小凶"},
@@ -269,13 +259,46 @@ func TestGetDivination(t *testing.T) {
 		{name: "last neutral (value 9215)", randValue: 9215, expected: "尚可"},
 		{name: "first good (value 9216)", randValue: 9216, expected: "极小吉"},
 		{name: "last good (value 16383)", randValue: 16383, expected: "极大吉"},
-		{name: "wraps around to bad (value 16384)", randValue: 16384, expected: "极小凶"},
-		{name: "max uint64", randValue: ^uint64(0), expected: "极大吉"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.expected, getDivination(tt.randValue))
+		})
+	}
+
+	assert.Panics(t, func() { getDivination(divinationTotal) })
+}
+
+func TestMatchesPgbJS(t *testing.T) {
+	// Results of pgb.js's buildInlineQueryResults for the same input.
+	tests := []struct {
+		id     int64
+		query  string
+		locale string
+		now    int64
+		divine string
+		pia    string
+	}{
+		{42, "问题", "zh", 1796428800000, "所求事项: 问题\n结果: 凶", "Pia!<(=ｏ ‵-′)ノ☆ 问题"},
+		{42, "hello", "en", 1796428800000, "所求事项: hello\n结果: 小凶", "Pia!<(=ｏ ‵-′)ノ☆ hello"},
+		{42, "", "zh", 1796428800000, "所求事项: \n结果: 小凶", "Pia!▼(ｏ ‵-′)ノ★ "},
+		{42, "问题", "zh", 1796430599999, "所求事项: 问题\n结果: 凶", "Pia!<(=ｏ ‵-′)ノ☆ 问题"},
+		{42, "问题", "zh", 1796430600000, "所求事项: 问题\n结果: 小凶", "Pia!<(=ｏ ‵-′)ノ☆ 问题"},
+		{123456789, "明天会下雨吗", "zh-hans", 1796428800000, "所求事项: 明天会下雨吗\n结果: 特大凶", "Pia!▼(ｏ ‵-′)ノ★ 明天会下雨吗"},
+		{7, "🐱", "ja", 1700000000000, "所求事项: 🐱\n结果: 吉", "Pia!▼(ｏ ‵-′)ノ★ 🐱"},
+		{9007199254740991, "x", "ZH-HANT", 1796428800000, "所求事项: x\n结果: 甚小吉", "Pia!▼(ｏ ‵-′)ノ★ x"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			user := &models.User{ID: tt.id, LanguageCode: tt.locale}
+			results := buildInlineQueryResults(user, tt.query, time.UnixMilli(tt.now))
+			require.Len(t, results, 2)
+			divine := results[0].(*models.InlineQueryResultArticle)
+			pia := results[1].(*models.InlineQueryResultArticle)
+			assert.Equal(t, tt.divine, divine.InputMessageContent.(*models.InputTextMessageContent).MessageText)
+			assert.Equal(t, tt.pia, pia.InputMessageContent.(*models.InputTextMessageContent).MessageText)
 		})
 	}
 }

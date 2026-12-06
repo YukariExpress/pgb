@@ -17,12 +17,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"fmt"
 	"log"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -56,11 +55,11 @@ type Config struct {
 // number generator, a query string, and a locale.
 //
 // Fields:
-// - Rand: A pointer to a rand.Rand instance used for generating random numbers.
+// - Rand: A pointer to the xoroshiro128+ generator used for random numbers.
 // - Query: A pointer to a string representing the query to be executed.
 // - Locale: A string representing the locale of the user.
 type UpdateContext struct {
-	Rand   *rand.Rand
+	Rand   *xoroshiro128plus
 	Query  *string
 	Locale *string
 }
@@ -85,36 +84,71 @@ func (b *builder) WriteStrings(strs ...string) {
 	}
 }
 
-// newRand creates a new instance of rand.Rand backed by a PCG generator, which
-// is cheap to seed and only holds 128 bits of state. PCG takes two 64-bit
-// seeds, so the provided seeds are folded into two by XOR-ing the seeds at even
-// indices into the first and the seeds at odd indices into the second.
-//
-// Parameters:
-//   - seeds: A slice of uint64 values used to seed the random number generator.
-//
-// Returns:
-//   - A pointer to a new rand.Rand object seeded with the folded seed values.
-func newRand(seeds []uint64) *rand.Rand {
-	var s [2]uint64
-
-	for i, v := range seeds {
-		s[i%2] ^= v
-	}
-
-	return rand.New(rand.NewPCG(s[0], s[1]))
+// xoroshiro128plus is the xoroshiro128+ generator as pure-rand implements it
+// on 32-bit halves, so that pgb and pgb.js draw the same numbers.
+type xoroshiro128plus struct {
+	s01, s00, s11, s10 uint32
 }
 
-// getPiaPrefix returns the pia prefix based on a random value. There is a 1 in 8
+// newXoroshiro128plus creates a generator from four 32-bit words of state, in
+// the order of pure-rand's xoroshiro128plusFromState.
+func newXoroshiro128plus(state [4]uint32) *xoroshiro128plus {
+	return &xoroshiro128plus{state[0], state[1], state[2], state[3]}
+}
+
+// next advances the generator and returns its next 32-bit output.
+func (r *xoroshiro128plus) next() int32 {
+	out := int32(r.s00 + r.s10)
+	a0 := r.s10 ^ r.s00
+	a1 := r.s11 ^ r.s01
+	s00, s01 := r.s00, r.s01
+	r.s00 = s00<<24 ^ s01>>8 ^ a0 ^ a0<<16
+	r.s01 = s01<<24 ^ s00>>8 ^ a1 ^ (a1<<16 | a0>>16)
+	r.s10 = a1<<5 ^ a0>>27
+	r.s11 = a0<<5 ^ a1>>27
+	return out
+}
+
+// uniformInt returns a uniformly distributed integer in [from, to], as
+// pure-rand's uniformInt does for ranges of at most 2^32 values: it rejects
+// outputs past the largest multiple of the range size and reduces the rest.
+//
+// Parameters:
+//   - r: The generator to draw from.
+//   - from: The lower bound, included.
+//   - to: The upper bound, included.
+//
+// Returns:
+//   - An integer between from and to, both included.
+func uniformInt(r *xoroshiro128plus, from, to int) int {
+	size := uint64(to-from) + 1
+	if to < from || size > 1<<32 {
+		panic("uniformInt range must hold between 1 and 2^32 values")
+	}
+
+	limit := uint64(1 << 32)
+	if size > 2 {
+		limit = limit / size * size
+	}
+
+	v := uint64(int64(r.next()) + 1<<31)
+	for v >= limit {
+		v = uint64(int64(r.next()) + 1<<31)
+	}
+
+	return int(v%size) + from
+}
+
+// getPiaPrefix returns the pia prefix for a roll in [0, 7]. There is a 1 in 8
 // chance to summon a dog and a 7 in 8 chance to summon a cat.
 //
 // Parameters:
-//   - r: A random uint64 value used to determine the prefix.
+//   - r: A roll in [0, 7] used to determine the prefix.
 //
 // Returns:
 //   - A string containing the selected pia prefix.
-func getPiaPrefix(r uint64) string {
-	switch r % 8 {
+func getPiaPrefix(r int) string {
+	switch r {
 	case 0:
 		return "Pia!▼(ｏ ‵-′)ノ★ "
 	default:
@@ -137,7 +171,7 @@ func getPiaPrefix(r uint64) string {
 func pia(ctx *UpdateContext) string {
 	var b builder
 
-	b.WriteString(getPiaPrefix(ctx.Rand.Uint64()))
+	b.WriteString(getPiaPrefix(uniformInt(ctx.Rand, 0, 7)))
 	b.WriteString(*ctx.Query)
 
 	return b.String()
@@ -171,7 +205,7 @@ func pia(ctx *UpdateContext) string {
 //     that is 7, 70, 315, 840, 1470, 1764, 1470, 840, 315, 70, and 7 from 极小
 //     to 极大.
 var divinations = []struct {
-	weight uint64
+	weight int
 	result string
 }{
 	{7, "极小凶"},
@@ -202,25 +236,24 @@ var divinations = []struct {
 // divinationTotal is the sum of the weights of all divination results.
 const divinationTotal = 16384
 
-// getDivination determines the divination result based on a random value. Each
-// result covers a run of consecutive values, modulo divinationTotal, as long as
-// its weight. Since divinationTotal divides 2^64, every result keeps its exact
-// probability.
+// getDivination determines the divination result for a roll in
+// [0, divinationTotal - 1]. Each result covers a run of consecutive rolls as
+// long as its weight.
 //
 // Parameters:
-//   - r: A random uint64 value used to determine the result.
+//   - r: A roll in [0, divinationTotal - 1] used to determine the result.
 //
 // Returns:
 //   - A string containing the result ("尚可", "大吉", "极小凶", etc.).
-func getDivination(r uint64) string {
-	d := r % divinationTotal
+func getDivination(r int) string {
+	d := r
 	for _, v := range divinations {
 		if d < v.weight {
 			return v.result
 		}
 		d -= v.weight
 	}
-	panic("divination weights do not sum to divinationTotal")
+	panic(fmt.Sprintf("roll %d out of range", r))
 }
 
 // divine generates a divination result based on the provided UpdateContext. It
@@ -240,7 +273,7 @@ func divine(ctx *UpdateContext) string {
 
 	b.WriteStrings(
 		"所求事项: ", *ctx.Query,
-		"\n结果: ", getDivination(ctx.Rand.Uint64()),
+		"\n结果: ", getDivination(uniformInt(ctx.Rand, 0, divinationTotal-1)),
 	)
 
 	return b.String()
@@ -324,26 +357,30 @@ func getUserLocale(user *models.User) string {
 }
 
 // buildUpdateContext creates an UpdateContext for a given user ID, query, and
-// locale. It generates a deterministic random number generator seeded by the
-// user ID, time, and query.
+// locale. It generates a deterministic xoroshiro128+ generator whose state is
+// the first 16 bytes of the SHA-256 hash of the user ID, the start of the
+// current 30-minute window, and the query, read as four big-endian words.
 //
 // Parameters:
 //   - userID: the user's ID as uint64.
 //   - queryText: the query string.
 //   - locale: the user's locale string.
+//   - now: the current time.
 //
 // Returns:
 //   - pointer to an UpdateContext struct.
-func buildUpdateContext(userID uint64, queryText, locale string) *UpdateContext {
+func buildUpdateContext(userID uint64, queryText, locale string, now time.Time) *UpdateContext {
 	h := sha256.New()
 	_ = binary.Write(h, binary.LittleEndian, userID)
-	_ = binary.Write(h, binary.LittleEndian, time.Now().Truncate(30*time.Minute).Unix())
+	_ = binary.Write(h, binary.LittleEndian, now.Truncate(30*time.Minute).Unix())
 	_ = binary.Write(h, binary.LittleEndian, []byte(queryText))
-	r := bytes.NewReader(h.Sum(nil))
-	seeds := make([]uint64, 4)
-	_ = binary.Read(r, binary.BigEndian, &seeds)
+	sum := h.Sum(nil)
+	var state [4]uint32
+	for i := range state {
+		state[i] = binary.BigEndian.Uint32(sum[4*i:])
+	}
 	return &UpdateContext{
-		Rand:   newRand(seeds),
+		Rand:   newXoroshiro128plus(state),
 		Query:  &queryText,
 		Locale: &locale,
 	}
@@ -356,14 +393,15 @@ func buildUpdateContext(userID uint64, queryText, locale string) *UpdateContext 
 // Parameters:
 //   - user: pointer to a models.User struct (may be nil).
 //   - queryText: the query string.
+//   - now: the current time.
 //
 // Returns:
 //   - slice of models.InlineQueryResult containing the divine and pia articles.
-func buildInlineQueryResults(user *models.User, queryText string) []models.InlineQueryResult {
+func buildInlineQueryResults(user *models.User, queryText string, now time.Time) []models.InlineQueryResult {
 	locale := getUserLocale(user)
 	userID := getUserID(user)
 
-	rctx := buildUpdateContext(userID, queryText, locale)
+	rctx := buildUpdateContext(userID, queryText, locale, now)
 	divineTitle, piaTitle := getLocaleTitles(locale)
 
 	results := []models.InlineQueryResult{
@@ -400,7 +438,7 @@ func buildInlineQueryResults(user *models.User, queryText string) []models.Inlin
 //     immediately.
 //  2. Creates a SHA-256 hash based on the user's ID, current time truncated to
 //     30 minutes, and the query text.
-//  3. Uses the hash to seed a random number generator.
+//  3. Uses the hash as the state of a xoroshiro128+ generator.
 //  4. Creates an UpdateContext with the random number generator and query text.
 //  5. Generates a set of inline query results using the UpdateContext.
 //  6. Answers the inline query with the generated results in the webhook
@@ -411,7 +449,7 @@ func handler(ctx context.Context, b *bot.Bot, update *models.Update) {
 	}
 	user := update.InlineQuery.From
 	queryText := update.InlineQuery.Query
-	results := buildInlineQueryResults(user, queryText)
+	results := buildInlineQueryResults(user, queryText, time.Now())
 	if err := b.WebhookReply(
 		ctx,
 		"answerInlineQuery",
