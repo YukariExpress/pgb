@@ -390,7 +390,7 @@ params := &bot.SendPhotoParams{
     Photo:   &models.InputFileString{Data: inputFileData},
 }
 
-bot.SendPhoto(ctx, params)
+b.SendPhoto(ctx, params)
 ```
 
 [Demo in examples](examples/send_photo/main.go)
@@ -405,7 +405,7 @@ params := &bot.SendPhotoParams{
     Photo:   &models.InputFileUpload{Filename: "image.png", Data: bytes.NewReader(fileContent)},
 }
 
-bot.SendPhoto(ctx, params)
+b.SendPhoto(ctx, params)
 ```
 
 [Demo in examples](examples/send_photo_upload/main.go)
@@ -441,7 +441,7 @@ params := &bot.SendMediaGroupParams{
     },
 }
 
-bot.SendMediaGroup(ctx, params)
+b.SendMediaGroup(ctx, params)
 ```
 
 [Demo in examples](examples/send_media_group/main.go)
@@ -518,11 +518,22 @@ Escape special symbols for Telegram MarkdownV2 syntax
 
 Escape only unescaped special symbols for Telegram MarkdownV2 syntax
 
+### `ParseCommandParams(command, text string, delim ...byte) []string`
+
+Pass the exact leading command, including the slash and any `@username`. The command must end at whitespace or the end of the message. If it is empty or doesn't match, the helper returns `[]string{text}` unchanged.
+
+Without delimiters, the helper trims surrounding whitespace and returns one string, preserving internal spaces. With delimiters, it splits on whitespace and any supplied ASCII delimiter, skipping empty fields.
+
+```go
+bot.ParseCommandParams("/register", "/register first  last") // []string{"first  last"}
+bot.ParseCommandParams("/register", "/register username+password:email", ':', '+') // []string{"username", "password", "email"}
+```
+
 ### `RandomString(n int) string`
 
 Returns fast random a-zA-Z string with n length
 
-### `True() bool`, `False() bool`
+### `True() *bool`, `False() *bool`
 
 Allows you to define `*bool` values for params, which require `*bool`, like `SendPollParams`
 
@@ -530,7 +541,7 @@ Allows you to define `*bool` values for params, which require `*bool`, like `Sen
 p := &bot.SendPollParams{
     ChatID: chatID,
     Question: "Question",
-    Options: []string{"Option 1", "Option 2"},
+    Options: []models.InputPollOption{{Text: "Option 1"}, {Text: "Option 2"}},
     IsAnonymous: bot.False(),
 }
 
@@ -665,6 +676,16 @@ if errors.Is(err, mybot.ErrorConflict) {
     // Handle the ErrorConflict (409) case here
 }
 ```
+
+### Rate limiting
+
+The [rate limiting example](examples/rate_limit/main.go) spaces `SendMessage` calls
+at least one second apart across all chats. On a 429 with a positive `RetryAfter`,
+it waits for the specified number of seconds and retries once. Canceling the bot's
+context interrupts the wait.
+
+Run `go run ./examples/rate_limit` with `EXAMPLE_TELEGRAM_BOT_TOKEN` set and send
+the bot several text messages in quick succession.
 
 ## Other
 
